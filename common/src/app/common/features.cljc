@@ -53,7 +53,7 @@
     "plugins/runtime"
     "tokens/numeric-input"
     "design-tokens/v1"
-    "text-editor/v2-html-paste"
+    "text-editor/v2-html-paste" ; legacy
     "text-editor/v2" ; legacy
     "text-editor-wasm/v1"
     "text-editor-wasm/v1-html-paste"
@@ -79,7 +79,7 @@
 (def frontend-only-features
   #{"styles/v2"
     "plugins/runtime"
-    "text-editor/v2-html-paste"
+    "text-editor/v2-html-paste" ; legacy
     "text-editor/v2" ; legacy
     "text-editor-wasm/v1"
     "text-editor-wasm/v1-html-paste"
@@ -130,7 +130,6 @@
     :feature-fdata-pointer-map "fdata/pointer-map"
     :feature-plugins "plugins/runtime"
     :feature-design-tokens "design-tokens/v1"
-    :feature-text-editor-v2-html-paste "text-editor/v2-html-paste"
     :feature-text-editor-wasm "text-editor-wasm/v1"
     :feature-text-editor-wasm-html-paste "text-editor-wasm/v1-html-paste"
     :feature-render-wasm "render-wasm/v1"
