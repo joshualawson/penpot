@@ -149,6 +149,26 @@
      (set! previous-uuids (js/Map.))))
 
 #?(:cljs
+   (defn- count-uuid-map-u32
+     [^js uuid-map]
+     (let [ids  (js/Array.from (.values uuid-map))
+           n    (alength ids)
+           u32n (areduce ids i acc 0
+                         (if (some? (unchecked-get (aget ids i) "__u32_buffer"))
+                           (inc acc)
+                           acc))]
+       #js {:entries n
+            :withU32Buffer u32n})))
+
+#?(:cljs
+   (defn get-uuid-cache-stats
+     "Diagnostic sizes for the transit uuid identity cache (main thread or worker)."
+     []
+     #js {:recent (count-uuid-map-u32 recent-uuids)
+          :previous (count-uuid-map-u32 previous-uuids)
+          :cap uuid-cache-size}))
+
+#?(:cljs
    (defn- read-uuid
      "Give the same uuid instance for each value. Entries live in two
      generations: when the recent one is full it becomes the previous one

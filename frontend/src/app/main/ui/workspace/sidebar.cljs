@@ -42,6 +42,7 @@
    [app.main.ui.workspace.sidebar.sitemap :refer [sitemap*]]
    [app.main.ui.workspace.sidebar.versions :refer [menu-open-ref versions-toolbox*]]
    [app.main.ui.workspace.tokens.sidebar :refer [tokens-sidebar-tab*]]
+   [app.util.debug :as dbg]
    [app.util.dom :as dom]
    [app.util.i18n :refer [tr]]
    [rumext.v2 :as mf]))
@@ -81,7 +82,12 @@
   {::mf/private true
    ::mf/memo true}
   [{:keys [width layout scroll-store]}]
-  (let [{on-pointer-down :on-pointer-down
+  (let [;; TEMP A/B: `:skip-layers` unmounts the layers tree without a
+        ;; full reinit so page-switch Window JS can be compared.
+        _dbg (mf/deref dbg/state)
+        skip-layers? (dbg/enabled? :skip-layers)
+
+        {on-pointer-down :on-pointer-down
          on-lost-pointer-capture :on-lost-pointer-capture
          on-pointer-move :on-pointer-move
          height :size}
@@ -114,8 +120,13 @@
 
         [:div {:class (stl/css :layers-tab-resize-handle)}]])
 
-     [:> layers-toolbox* {:size-parent width
-                          :scroll-store scroll-store}]]))
+     (if skip-layers?
+       [:div {:data-testid "skip-layers"
+              :style {:padding "8px"
+                      :color "var(--color-foreground-secondary)"}}
+        "skip-layers ON"]
+       [:> layers-toolbox* {:size-parent width
+                            :scroll-store scroll-store}])]))
 
 
 (mf/defc left-sidebar*

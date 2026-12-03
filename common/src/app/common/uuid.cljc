@@ -144,6 +144,14 @@
            buffer)
          buffer))))
 
+#?(:cljs
+   (defn clear-u32-buffer
+     "Drop the cached Uint32Array from a UUID, if present."
+     [this]
+     (when (some? (unchecked-get this "__u32_buffer"))
+       (js-delete this "__u32_buffer"))
+     this))
+
 #?(:clj
    (defn hash-int
      [id]

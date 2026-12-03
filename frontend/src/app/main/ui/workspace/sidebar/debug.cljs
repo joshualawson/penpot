@@ -24,7 +24,8 @@
   #{:shape-panel
     :show-ids
     :show-touched
-    :components-debugger})
+    :components-debugger
+    :skip-layers})
 
 (mf/defc debug-panel*
   [{:keys [class]}]

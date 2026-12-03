@@ -26,6 +26,7 @@
    [app.common.types.components-list :as ctkl]
    [app.common.types.container :as ctn]
    [app.common.types.file :as ctf]
+   [app.common.types.objects-map :as omap]
    [app.common.uuid :as uuid]
    [app.main.data.changes :as dwc]
    [app.main.data.common :as dcm]
@@ -44,6 +45,8 @@
    [app.main.refs :as refs]
    [app.main.repo :as rp]
    [app.main.store :as st]
+   [app.render-wasm.api :as wasm.api]
+   [app.util.cache :as cache]
    [app.util.debug :as dbg]
    [app.util.dom :as dom]
    [app.util.http :as http]
@@ -226,9 +229,223 @@
         (js/console.warn "[debug] render-wasm module not ready or missing _debug_cache_base64")
         ""))))
 
+(defn- estimate-cache-chars
+  "Rough character count for cached values (data-URI strings are ASCII-heavy)."
+  [value]
+  (cond
+    (string? value)
+    (count value)
+
+    (map? value)
+    (reduce-kv (fn [acc k v]
+                 (+ acc
+                    (estimate-cache-chars k)
+                    (estimate-cache-chars v)))
+               0
+               value)
+
+    (vector? value)
+    (reduce (fn [acc v] (+ acc (estimate-cache-chars v))) 0 value)
+
+    :else
+    0))
+
+(defn- get-data-uri-cache-stats
+  []
+  (let [entries   @cache/cache
+        key-count (count entries)
+        chars     (reduce-kv (fn [acc _k entry]
+                               (+ acc (estimate-cache-chars (:data entry))))
+                             0
+                             entries)]
+    #js {:keys key-count
+         :approxMiB (js/Number. (.toFixed (/ chars 1024 1024) 1))}))
+
+(defn- get-wasm-heap-stats
+  []
+  (if-not (wasm/module-ready?)
+    #js {:ready false :heapMiB 0 :heapBytes 0}
+    (let [heap  (wasm.mem/get-heap-u8)
+          bytes (.-byteLength ^js heap)]
+      #js {:ready true
+           :heapMiB (js/Number. (.toFixed (/ bytes 1024 1024) 1))
+           :heapBytes bytes})))
+
+(defn- bytes->mib
+  [bytes]
+  (js/Number. (.toFixed (/ bytes 1024 1024) 1)))
+
+(defn- serialize-ua-attribution
+  [attrs]
+  (when attrs
+    (into-array
+     (map (fn [a]
+            #js {:url (.-url ^js a)
+                 :scope (.-scope ^js a)})
+          (array-seq attrs)))))
+
+(defn- serialize-ua-breakdown
+  [breakdown]
+  (let [len (alength breakdown)]
+    (into-array
+     (map (fn [i]
+            (let [entry (aget breakdown i)
+                  bytes (.-bytes ^js entry)]
+              #js {:bytes bytes
+                   :miB (bytes->mib bytes)
+                   :types (.-types ^js entry)
+                   :attribution (serialize-ua-attribution
+                                 (.-attribution ^js entry))}))
+          (range len)))))
+
+(defn- get-ua-workspace-window-js-mib
+  "Largest JavaScript+Window entry for the main app (skips plugin iframes)."
+  [breakdown]
+  (let [len (alength breakdown)]
+    (loop [i 0
+           best nil]
+      (if (>= i len)
+        best
+        (let [entry (aget breakdown i)
+              types (.-types ^js entry)
+              attrs (.-attribution ^js entry)
+              js?   (and types (.includes ^js types "JavaScript"))
+              url   (when (and attrs (pos? (alength attrs)))
+                      (.-url ^js (aget attrs 0)))
+              win?  (and attrs
+                         (some (fn [a] (= "Window" (.-scope ^js a)))
+                               (array-seq attrs)))
+              plugin? (and (string? url) (str/includes? url "/plugins/"))
+              mib   (when (and js? win? (not plugin?))
+                      (bytes->mib (.-bytes ^js entry)))
+              best' (if (and mib (or (nil? best) (> mib best))) mib best)]
+          (recur (inc i) best'))))))
+
+(defn- get-objects-map-stats
+  [objects]
+  (if-not (omap/objects-map? objects)
+    #js {:objectsMap false
+         :keys (count objects)}
+    (let [data      (omap/get-data objects)
+          cache     (.-cache ^js objects)
+          key-count (count data)
+          realized  (count cache)
+          data-chars (reduce-kv (fn [acc _k v]
+                                  (+ acc (if (string? v) (count v) 0)))
+                                0
+                                data)]
+      #js {:objectsMap true
+           :keys key-count
+           :realized realized
+           :encodedApproxMiB (bytes->mib data-chars)
+           :realizedRatio (if (zero? key-count)
+                            0
+                            (js/Number. (.toFixed (/ realized key-count) 3)))})))
+
+(defn- get-pages-index-stats
+  []
+  (let [file-id (:current-file-id @st/state)
+        page-id (:current-page-id @st/state)
+        fdata   (some-> (dsh/lookup-file @st/state file-id) :data)
+        pages   (some-> fdata :pages-index)]
+    (if-not pages
+      #js {:fileId (some-> file-id str)
+           :currentPageId (some-> page-id str)
+           :pages #js []}
+      (let [rows (into-array
+                  (map (fn [[pid page]]
+                         #js {:pageId (str pid)
+                              :current (= pid page-id)
+                              :objects (get-objects-map-stats (:objects page))})
+                       pages))]
+        #js {:fileId (str file-id)
+             :currentPageId (some-> page-id str)
+             :pages rows}))))
+
+(defn- get-workspace-cache-stats
+  []
+  #js {:entries (count (:workspace-cache @st/state))})
+
+(defn- build-probe-base
+  []
+  #js {:heap (get-wasm-heap-stats)
+       :dataUriCache (get-data-uri-cache-stats)
+       :pagesIndex (get-pages-index-stats)
+       :uuidCache (t/get-uuid-cache-stats)
+       :workspaceCache (get-workspace-cache-stats)
+       :uploadShapesRetained (wasm.api/upload-shapes-retained-count)
+       :crossOriginIsolated (boolean (and (exists? js/crossOriginIsolated)
+                                          js/crossOriginIsolated))})
+
+(defn ^:export penpotMemProbe
+  "Logs HEAP, data-URI cache, ObjectsMap realization, transit uuid cache,
+   and UA memory when cross-origin isolated.
+
+   Usage in the browser console (compiled or watch):
+     copy(JSON.stringify(await __penpotMemProbe(), null, 2))
+
+   After A→B→A, optional isolation:
+     app.common.transit.clear_uuid_cache()  // or clearUuidCache via export
+     then probe again"
+  []
+  (let [base  (build-probe-base)
+        coi?  (.-crossOriginIsolated base)
+        ua-fn (unchecked-get js/performance "measureUserAgentSpecificMemory")]
+    (cond
+      (not coi?)
+      (let [out (js/Object.assign
+                 #js {}
+                 base
+                 #js {:uaError "crossOriginIsolated is false"})]
+        (js/console.log "[penpotMemProbe]" out)
+        (js/Promise.resolve out))
+
+      (not (fn? ua-fn))
+      (let [out (js/Object.assign
+                 #js {}
+                 base
+                 #js {:uaError "performance.measureUserAgentSpecificMemory missing"})]
+        (js/console.log "[penpotMemProbe]" out)
+        (js/Promise.resolve out))
+
+      :else
+      (-> (.call ^js ua-fn js/performance)
+          (.then (fn [memory-result]
+                   (let [total-bytes (.-bytes ^js memory-result)
+                         breakdown   (serialize-ua-breakdown
+                                      (.-breakdown ^js memory-result))
+                         full        (js/Object.assign
+                                      #js {}
+                                      base
+                                      #js {:ua #js {:bytes total-bytes
+                                                    :miB (bytes->mib total-bytes)
+                                                    :windowJsMiB (get-ua-workspace-window-js-mib breakdown)
+                                                    :breakdown breakdown}})]
+                     (js/console.log "[penpotMemProbe]" full)
+                     full)))
+          (.catch (fn [cause]
+                    (let [msg (or (some-> cause .-message)
+                                  (str cause))
+                          out (js/Object.assign
+                               #js {}
+                               base
+                               #js {:uaError msg})]
+                      (js/console.warn "[penpotMemProbe] UA memory failed" cause)
+                      (js/console.log "[penpotMemProbe]" out)
+                      out)))))))
+
+(defn ^:export clearUuidCache
+  "Console helper: drop main-thread transit uuid identity cache."
+  []
+  (t/clear-uuid-cache)
+  (t/get-uuid-cache-stats))
+
 (when (exists? js/window)
   (set! (.-dbg ^js js/window) json/->js)
-  (set! (.-pp ^js js/window) pprint))
+  (set! (.-pp ^js js/window) pprint)
+  (set! (.-__penpotMemProbe ^js js/window) penpotMemProbe)
+  (set! (.-penpotMemProbe ^js js/window) penpotMemProbe)
+  (set! (.-__penpotClearUuidCache ^js js/window) clearUuidCache))
 
 (defonce widget-style "
   background: black;

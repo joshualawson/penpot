@@ -107,6 +107,10 @@
     ;; Makes the GL context to fail on initialization.
     :wasm-gl-context-init-error
 
+    ;; TEMP: do not mount the layers tree (A/B for Window JS retention
+    ;; after page switches; layers keep ShapeProxy graphs in React props).
+    :skip-layers
+
     ;; Event times
     :events-times})
 
