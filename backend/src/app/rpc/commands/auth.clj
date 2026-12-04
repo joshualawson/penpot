@@ -26,7 +26,6 @@
    [app.http :as-alias http]
    [app.http.session :as session]
    [app.loggers.audit :as audit]
-   [app.media :as media]
    [app.rpc :as-alias rpc]
    [app.rpc.climit :as-alias climit]
    [app.rpc.commands.profile :as profile]
@@ -35,7 +34,6 @@
    [app.rpc.doc :as-alias doc]
    [app.rpc.helpers :as rph]
    [app.setup :as-alias setup]
-   [app.storage :as sto]
    [app.tokens :as tokens]
    [app.util.services :as sv]
    [cuerdas.core :as str]))
@@ -404,33 +402,6 @@
 
 ;; ---- COMMAND: Register Profile
 
-(defn import-profile-picture
-  [cfg uri]
-  (try
-    (let [storage (sto/resolve cfg)
-          input   (media/download-image cfg uri)]
-      (if (= "image/svg+xml" (:mtype input))
-        ;; The avatar is always rendered as an image, so an SVG would only
-        ;; add the risk of storing live markup: it is not allowed here.
-        (do
-          (l/wrn :hint "ignoring svg profile picture" :uri uri)
-          nil)
-
-        (let [input   (media/run cfg {:cmd :info :input input})
-              hash    (sto/calculate-hash (:path input))
-              content (-> (sto/content (:path input) (:size input))
-                          (sto/wrap-with-hash hash))
-              sobject (sto/put-object! storage {::sto/content content
-                                                ::sto/deduplicate? true
-                                                :bucket "profile"
-                                                :content-type (:mtype input)})]
-          (:id sobject))))
-    (catch Throwable cause
-      (l/wrn :hint "unable to import profile picture"
-             :uri uri
-             :cause cause)
-      nil)))
-
 (defn create-profile
   "Create the profile entry on the database with limited set of input
   attrs (all the other attrs are filled with default values)."
@@ -463,7 +434,7 @@
                                (:google/picture props)
                                (:github/picture props)
                                (:gitlab/picture props))
-                           (import-profile-picture cfg))
+                           (profile/import-profile-picture cfg))
 
         params    {:id id
                    :fullname fullname

@@ -375,6 +375,8 @@
    ::oidc/routes
    {::http.client/client (ig/ref ::http.client/client)
     ::db/pool            (ig/ref ::db/pool)
+    ::sto/storage        (ig/ref ::sto/storage)
+    ::wrk/executor       (ig/ref ::wrk/executor)
     ::setup/props        (ig/ref ::setup/props)
     ::oidc/providers     (ig/ref ::oidc/providers)
     ::session/manager    (ig/ref ::session/manager)

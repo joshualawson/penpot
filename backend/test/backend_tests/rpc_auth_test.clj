@@ -16,6 +16,7 @@
    [app.redis :as rds]
    [app.rpc.commands.auth :as auth]
    [app.rpc.commands.ldap :as ldap-cmd]
+   [app.rpc.commands.profile :as profile]
    [app.storage :as sto]
    [backend-tests.helpers :as th]
    [clojure.test :as t]
@@ -276,12 +277,40 @@
   (t/testing "an svg profile picture is not imported"
     (with-mocks [http-mock (mock-download "image/svg+xml"
                                           (.getBytes ^String avatar-svg "UTF-8"))]
-      (let [result (auth/import-profile-picture th/*system* "https://example.com/avatar.svg")]
+      (let [result (profile/import-profile-picture th/*system* "https://example.com/avatar.svg")]
         (t/is (nil? result)))))
 
   (t/testing "a png profile picture is imported"
     (let [body (io/read* (io/resource "backend_tests/test_files/sample.png"))]
       (with-mocks [http-mock (mock-download "image/png" body)]
-        (let [result (auth/import-profile-picture th/*system* "https://example.com/avatar.png")]
+        (let [result (profile/import-profile-picture th/*system* "https://example.com/avatar.png")]
           (t/is (some? result))
           (t/is (some? (sto/get-object (:app.storage/storage th/*system*) result))))))))
+
+;; --- Profile picture sync on login
+
+(t/deftest sync-profile-picture-on-login
+  (let [png     (io/read* (io/resource "backend_tests/test_files/sample.png"))
+        storage (:app.storage/storage th/*system*)]
+
+    (t/testing "a profile without a picture takes the provider's"
+      (with-mocks [http-mock (mock-download "image/png" png)]
+        (let [profile (th/create-profile* 1)
+              result  (profile/sync-profile-picture th/*system* profile "https://idp.example.com/a.png")]
+          (t/is (nil? (:photo-id profile)))
+          (t/is (uuid? (:photo-id result)))
+          (t/is (= (:photo-id result) (:photo-id (th/db-get :profile {:id (:id profile)}))))
+          (t/is (some? (sto/get-object storage (:photo-id result)))))))
+
+    (t/testing "the same picture again changes nothing"
+      (with-mocks [http-mock (mock-download "image/png" png)]
+        (let [profile (th/db-get :profile {:id (th/mk-uuid "profile" 1)})
+              result  (profile/sync-profile-picture th/*system* profile "https://idp.example.com/a.png")]
+          (t/is (= (:photo-id profile) (:photo-id result))))))
+
+    (t/testing "an unusable picture keeps the current one"
+      (with-mocks [http-mock (mock-download "image/svg+xml" (.getBytes ^String avatar-svg "UTF-8"))]
+        (let [profile (th/db-get :profile {:id (th/mk-uuid "profile" 1)})
+              result  (profile/sync-profile-picture th/*system* profile "https://idp.example.com/a.svg")]
+          (t/is (= (:photo-id profile) (:photo-id result)))
+          (t/is (= (:photo-id profile) (:photo-id (th/db-get :profile {:id (:id profile)})))))))))

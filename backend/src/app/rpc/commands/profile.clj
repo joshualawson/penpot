@@ -10,6 +10,7 @@
    [app.auth.passwords :as passwords]
    [app.common.data :as d]
    [app.common.exceptions :as ex]
+   [app.common.logging :as l]
    [app.common.schema :as sm]
    [app.common.time :as ct]
    [app.common.transit :as t]
@@ -364,6 +365,52 @@
   them, so a command that calls it has to take them."
   [{:keys [::sto/storage] :as cfg} {:keys [file]}]
   (sto/put-object! storage (generate-thumbnail cfg file)))
+
+(defn import-profile-picture
+  "Download the picture at `uri` into the profile bucket and return its
+  storage id, or nil when it cannot be used as a profile picture."
+  [cfg uri]
+  (try
+    (let [storage (sto/resolve cfg)
+          input   (media/download-image cfg uri)]
+      (if (= "image/svg+xml" (:mtype input))
+        ;; The avatar is always rendered as an image, so an SVG would only
+        ;; add the risk of storing live markup: it is not allowed here.
+        (do
+          (l/wrn :hint "ignoring svg profile picture" :uri uri)
+          nil)
+
+        (let [input   (media/run cfg {:cmd :info :input input})
+              hash    (sto/calculate-hash (:path input))
+              content (-> (sto/content (:path input) (:size input))
+                          (sto/wrap-with-hash hash))
+              sobject (sto/put-object! storage {::sto/content content
+                                                ::sto/deduplicate? true
+                                                :bucket "profile"
+                                                :content-type (:mtype input)})]
+          (:id sobject))))
+    (catch Throwable cause
+      (l/wrn :hint "unable to import profile picture"
+             :uri uri
+             :cause cause)
+      nil)))
+
+(defn sync-profile-picture
+  "Replace the profile's picture with the one at `uri` unless it is already
+  the same image. Deduplicated storage hands back the existing object for
+  identical bytes, so an unchanged picture costs one download and no write."
+  [{:keys [::db/pool] :as cfg} {:keys [id photo-id] :as profile} uri]
+  (let [new-id (import-profile-picture cfg uri)]
+    (if (or (nil? new-id) (= new-id photo-id))
+      profile
+      (do
+        (when photo-id
+          (sto/touch-object! (sto/resolve cfg) photo-id))
+        (db/update! pool :profile
+                    {:photo-id new-id}
+                    {:id id}
+                    {::db/return-keys false})
+        (assoc profile :photo-id new-id)))))
 
 ;; --- MUTATION: Delete Photo
 

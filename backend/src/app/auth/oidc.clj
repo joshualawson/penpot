@@ -27,10 +27,12 @@
    [app.nitrate :as nitrate]
    [app.rpc.commands.profile :as profile]
    [app.setup :as-alias setup]
+   [app.storage :as-alias sto]
    [app.tokens :as tokens]
    [app.util.cache :as cache]
    [app.util.inet :as inet]
    [app.util.json :as json]
+   [app.worker :as-alias wrk]
    [buddy.sign.jwk :as jwk]
    [buddy.sign.jwt :as jwt]
    [clojure.set :as set]
@@ -796,6 +798,16 @@
       :else
       (throw (IllegalArgumentException. "invalid data for provider")))))
 
+(defn- sync-profile-picture
+  "Take the picture the provider sent for this login; registration already
+  does the same for new profiles. Only the generic OIDC and the social
+  providers carry one, and a profile keeps its own picture when the claim
+  is absent."
+  [cfg provider profile info]
+  (if-let [uri (get-in info [:props (qualify-prop-key provider :picture)])]
+    (profile/sync-profile-picture cfg profile uri)
+    profile))
+
 (defn- update-profile-with-info
   [cfg {:keys [id props] :as profile} info]
   (let [props' (merge props (:props info))]
@@ -1151,6 +1163,7 @@
 
                     ;; If proceed, update profile on the database
                     profile (update-profile-with-info cfg profile info)
+                    profile (sync-profile-picture cfg provider profile info)
 
                     props   (audit/profile->props profile)
                     context (d/without-nils {:external-session-id (:external-session-id info)})]
@@ -1178,6 +1191,8 @@
    ::http/client
    ::setup/props
    ::db/pool
+   ::sto/storage
+   ::wrk/executor
    [:app.nitrate/client [:maybe :map]]
    [::providers schema:providers]])
 
