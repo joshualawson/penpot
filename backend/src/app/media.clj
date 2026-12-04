@@ -53,14 +53,11 @@
                           :code :unable-to-download-image
                           :hint (str/ffmt "unable to download image from '%': unexpected status code %" uri status)))
 
-              (when-not size
-                (ex/raise :type :validation
-                          :code :unknown-size
-                          :hint "seems like the url points to resource with unknown size"))
-
-              (-> {:size size :mtype mtype}
-                  (validation/check-media-type)
-                  (validation/check-media-size))))]
+              ;; A chunked response has no length up front; the body is
+              ;; then read up to the media size limit and measured.
+              (cond-> {:size size :mtype mtype}
+                :always (validation/check-media-type)
+                size    (validation/check-media-size))))]
 
     (let [{:keys [body] :as response}
           (try
@@ -94,12 +91,20 @@
         (with-open [body body]
           (let [{:keys [size mtype]} (parse-and-validate response)
                 path    (tmp/tempfile :prefix "penpot.media.download.")
-                written (io/write* path body :size size)]
+                limit   (or size (cf/get :media-max-file-size))
+                written (io/write* path body :size (inc limit))]
 
-            (when (not= written size)
+            (when (and size (not= written size))
               (ex/raise :type :internal
                         :code :mismatch-write-size
                         :hint "unexpected state: unable to write to file"))
+
+            ;; One byte past the limit was allowed through, so a body that
+            ;; long is over it.
+            (when (and (nil? size) (> written limit))
+              (ex/raise :type :restriction
+                        :code :media-max-file-size-reached
+                        :hint (str/ffmt "the downloaded file is greater than the maximum %" limit)))
 
             ;; Sanitize: strip trailing data after image EOF markers
             (let [new-size (sanitize/truncate-after-eof path mtype)]

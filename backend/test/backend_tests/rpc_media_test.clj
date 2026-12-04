@@ -7,6 +7,7 @@
 (ns backend-tests.rpc-media-test
   (:require
    [app.common.uuid :as uuid]
+   [app.config :as cf]
    [app.db :as db]
    [app.http.client :as http]
    [app.media :as media]
@@ -1410,3 +1411,29 @@
                                      :path (fs/path "/etc/passwd")
                                      :mtype "image/jpeg"}})]
     (t/is (th/ex-of-code? (:error out) :params-validation))))
+
+(t/deftest download-image-without-content-length
+  (let [png (io/read* (io/resource "backend_tests/test_files/sample.png"))
+        cfg (merge th/*system* {::http/client :mock-client})]
+
+    (t/testing "a chunked response is read and measured"
+      (with-mocks [http-mock {:target 'app.http.client/req-with-redirects
+                              :return {:status 200
+                                       :headers {"content-type" "image/png"}
+                                       :body (java.io.ByteArrayInputStream. ^bytes png)}}]
+        (let [result (media/download-image cfg "https://example.com/image.png")]
+          (t/is (= "image/png" (:mtype result)))
+          (t/is (= (alength ^bytes png) (:size result))))))
+
+    (t/testing "a chunked response over the media size limit is refused"
+      (with-mocks [http-mock {:target 'app.http.client/req-with-redirects
+                              :return {:status 200
+                                       :headers {"content-type" "image/png"}
+                                       :body (java.io.ByteArrayInputStream.
+                                              (byte-array (inc (cf/get :media-max-file-size))))}}]
+        (let [err (try
+                    (media/download-image cfg "https://example.com/image.png")
+                    nil
+                    (catch clojure.lang.ExceptionInfo e e))]
+          (t/is (some? err))
+          (t/is (= :media-max-file-size-reached (:code (ex-data err)))))))))
